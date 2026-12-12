@@ -21,9 +21,9 @@
   const seen = new WeakSet();
   const panel = document.createElement('button');
   panel.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:2147483647;padding:10px 14px;background:#1d4ed8;color:white;border:0;border-radius:10px;cursor:pointer;font:14px sans-serif';
-  panel.textContent = 'Trợ lý: TẮT';
+  panel.textContent = 'TT1403: TẮT';
   document.documentElement.appendChild(panel);
-  panel.onclick = () => { enabled = !enabled; panel.textContent = enabled ? 'Trợ lý: đang tìm câu hỏi' : 'Trợ lý: TẮT'; };
+  panel.onclick = () => { enabled = !enabled; panel.textContent = enabled ? 'TT1403: đang tìm câu hỏi' : 'TT1403: TẮT'; };
   function add(map, key, value) { if (!key) return; if (!map.has(key)) map.set(key, new Set()); map.get(key).add(value); }
   function build() {
     if (!page.__TD) return false;
@@ -50,7 +50,7 @@
   }
   function click(target, after) {
     busy = true; target.click(); count++;
-    panel.textContent = `Trợ lý: đã trả lời ${count} câu`;
+    panel.textContent = `TT1403: đã trả lời ${count} câu`;
     setTimeout(() => { if (enabled && after) { const next = after(); if (next && visible(next) && !next.disabled) next.click(); } busy = false; }, 800);
   }
   const pythonSolutions = new Map([
@@ -72,12 +72,12 @@
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
     setter.call(editor, solution);
     editor.dispatchEvent(new Event('input', { bubbles: true }));
-    panel.textContent = 'Trợ lý: đã điền Python, hãy chạy thử và nộp';
+    panel.textContent = 'TT1403: đã điền Python, hãy chạy thử và nộp';
     return true;
   }
   function scan() {
     if (!enabled || busy) return;
-    if (!build()) { panel.textContent = 'Trợ lý: không đọc được dữ liệu trang'; return; }
+    if (!build()) { panel.textContent = 'TT1403: không đọc được dữ liệu trang'; return; }
     if (fillPython()) return;
     const typing = document.querySelector('.gpstage:not(.fin) .gpin:not(:disabled)');
     if (visible(typing)) {
