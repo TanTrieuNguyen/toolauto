@@ -1,12 +1,27 @@
 // ==UserScript==
 // @name         Trợ lý Tin học Thầy Diễn
 // @namespace    local.thaydien.helper
-// @version      2.8
+// @version      3.0
 // @description  Hỗ trợ trả lời các dạng câu hỏi có đáp án trong dữ liệu trang
 // @match        https://tinhocthaydien.id.vn/*
 // @grant        unsafeWindow
+// @run-at       document-start
 // ==/UserScript==
 (() => {
+  'use strict';
+  const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  const originalAssign = page.Object.assign;
+  page.Object.assign = function(target, ...sources) {
+    const result = originalAssign.call(this, target, ...sources);
+    if (target && typeof target === 'object' && typeof target.id === 'string' &&
+        Number.isInteger(target.k) && typeof target.loai === 'string' &&
+        sources.some(source => source && typeof source.de === 'string')) {
+      page.__TD_HELPER_WORK = result;
+    }
+    return result;
+  };
+})();
+function startHelper() {
   'use strict';
   const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const norm = s => String(s ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
@@ -38,7 +53,7 @@
   panel.textContent = 'TT1403: TẮT — bấm ảnh để bật';
   TT1403.append(panel, avatar);
   document.documentElement.appendChild(TT1403);
-  avatar.onclick = () => { enabled = !enabled; panel.textContent = enabled ? 'TT1403: đang tìm câu hỏi' : 'TT1403: TẮT — bấm ảnh để bật'; avatar.style.borderColor = enabled ? '#9b4ee5' : '#171126'; };
+  avatar.onclick = () => { enabled = !enabled; if (!enabled) practice = { work: null, phase: '', at: 0 }; panel.textContent = enabled ? 'TT1403: đang tìm câu hỏi' : 'TT1403: TẮT — bấm ảnh để bật'; avatar.style.borderColor = enabled ? '#9b4ee5' : '#171126'; };
   function add(map, key, value) { if (!key) return; if (!map.has(key)) map.set(key, new Set()); map.get(key).add(value); }
   function build() {
     if (!page.__TD) return false;
@@ -90,8 +105,129 @@
     panel.textContent = 'TT1403: đã điền Python, hãy chạy thử và nộp';
     return true;
   }
+  let practice = { work: null, phase: '', at: 0 };
+  function stopPractice(message) {
+    enabled = false;
+    practice = { work: null, phase: '', at: 0 };
+    avatar.style.borderColor = '#171126';
+    panel.textContent = message;
+  }
+  function setPracticeValue(editor, value) {
+    const proto = editor instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(editor, String(value));
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  function solvePractice(work, w) {
+    const editor = work.querySelector('#thSrc');
+    if (w.kind === 'mc') {
+      const answers = w.multi ? w.as : [w.a];
+      if (!Array.isArray(answers) || !answers.length) return false;
+      for (const i of answers) {
+        const b = work.querySelector('[data-mo="' + i + '"]');
+        if (!b) return false;
+        if (b.getAttribute('aria-pressed') !== 'true') b.click();
+      }
+      return true;
+    }
+    if (w.kind === 'order') {
+      for (let i = (w.pick || []).length; i < w.items.length; i++) {
+        const b = work.querySelector('[data-oi="' + i + '"]');
+        if (!b) return false;
+        b.click();
+      }
+      return true;
+    }
+    if (w.kind === 'bit') {
+      if (w.read) { if (!editor) return false; setPracticeValue(editor, w.n); return true; }
+      for (let i = 0; i < w.v.length; i++) {
+        if (!!w.on[i] !== !!(w.n & w.v[i])) {
+          const b = work.querySelector('[data-bit="' + i + '"]');
+          if (!b) return false;
+          b.click();
+        }
+      }
+      return true;
+    }
+    if (w.kind === 'bs') {
+      if (w.done) return true;
+      const i = Math.floor((w.lo + w.hi) / 2);
+      const b = work.querySelector('[data-bs="' + i + '"]');
+      if (b && !b.disabled) b.click();
+      return 'working';
+    }
+    if (w.kind === 'bub') {
+      if (w.done) return true;
+      const i = w.a.findIndex((x, j) => j < w.a.length - 1 && x > w.a[j + 1]);
+      const b = work.querySelector('[data-sw="' + i + '"]');
+      if (b && !b.disabled) b.click();
+      return 'working';
+    }
+    if (w.kind === 'sel') {
+      if (w.done) return true;
+      const m = Math.min(...w.a.slice(w.i));
+      const i = w.a.findIndex((x, j) => j >= w.i && x === m);
+      const b = work.querySelector('[data-sl="' + i + '"]');
+      if (b && !b.disabled) b.click();
+      return 'working';
+    }
+    if (w.kind === 'blk') {
+      if (!Array.isArray(w.sol)) return false;
+      w.prog = JSON.parse(JSON.stringify(w.sol));
+      return true;
+    }
+    const leapCode = 'nam = int(input("Nhập năm: "))\n\nif (nam % 400 == 0) or (nam % 4 == 0 and nam % 100 != 0):\n    print("Năm nhuận")\nelse:\n    print("Không nhuận")';
+    const answer = w.id === 'py_namnhuan' ? leapCode : w.loai === 'sql' ? w.a : w.kind === 'txt' ? w.ans?.[0] : w.sol;
+    if (!editor || typeof answer !== 'string' || !answer.trim()) return false;
+    if (editor.value !== answer) setPracticeValue(editor, answer);
+    return true;
+  }
+  function runPractice() {
+    if (location.hash !== '#thuchanh') { practice = { work: null, phase: '', at: 0 }; return false; }
+    const work = document.querySelector('.thwk');
+    if (!work || !visible(work)) { practice = { work: null, phase: '', at: 0 }; return false; }
+    let w = page.__TD_HELPER_WORK;
+    const title = norm(work.querySelector('h2')?.textContent);
+    if (!w && title === 'Năm nhuận') {
+      const editor = work.querySelector('#thSrc');
+      if (editor) {
+        if (practice.editor !== editor) practice = { editor, work: null, phase: '', at: 0 };
+        w = practice.fallback || (practice.fallback = { id: 'py_namnhuan', loai: 'py', k: 0 });
+      }
+    }
+    if (!w || !title) {
+      stopPractice('Thực hành: không đọc được đề; tải lại trang rồi bật trợ lý');
+      return true;
+    }
+    if (practice.work !== w) practice = { work: w, editor: practice.editor, fallback: practice.fallback, phase: '', at: 0 };
+    const next = work.querySelector('#thNext');
+    if (next && visible(next) && !next.disabled) {
+      if (practice.phase !== 'next') practice = { work: w, phase: 'next', at: Date.now() };
+      if (Date.now() - practice.at >= 600 && enabled) {
+        count++;
+        panel.textContent = 'Thực hành: đã hoàn thành ' + count + ' đề · ' + title;
+        practice.phase = 'advancing';
+        next.click();
+      }
+      return true;
+    }
+    if (practice.phase === 'submitted' || practice.phase === 'advancing') {
+      if (work.querySelector('#thRes .fb.bad')) stopPractice('Thực hành: bài chưa đúng, đã dừng · ' + title);
+      else if (Date.now() - practice.at > 60000) stopPractice('Thực hành: chờ chấm quá lâu, đã dừng · ' + title);
+      return true;
+    }
+    const result = solvePractice(work, w);
+    if (result === 'working') return true;
+    if (!result) { stopPractice('Thực hành: chưa hỗ trợ dữ liệu của đề · ' + title); return true; }
+    const submit = document.querySelector('.thwk #thSub');
+    if (!submit || !visible(submit) || submit.disabled) return true;
+    practice.phase = 'submitted'; practice.at = Date.now();
+    submit.click();
+    panel.textContent = 'Thực hành: đang chấm · ' + title;
+    return true;
+  }
   function scan() {
     if (!enabled || busy) return;
+    if (runPractice()) return;
     if (!build()) { panel.textContent = 'TT1403: không đọc được dữ liệu trang'; return; }
     if (fillPython()) return;
     const typing = document.querySelector('.gpstage:not(.fin) .gpin:not(:disabled)');
@@ -194,4 +330,6 @@
     }
   }
   setInterval(scan, 35);
-})();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startHelper, { once: true });
+else startHelper();
