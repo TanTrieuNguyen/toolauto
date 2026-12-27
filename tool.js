@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trợ lý Tin học Thầy Diễn
 // @namespace    local.thaydien.helper
-// @version      3.0
+// @version      3.7
 // @description  Hỗ trợ trả lời các dạng câu hỏi có đáp án trong dữ liệu trang
 // @match        https://tinhocthaydien.id.vn/*
 // @grant        unsafeWindow
@@ -10,6 +10,24 @@
 (() => {
   'use strict';
   const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  const addEvent = page.document.addEventListener;
+  page.document.addEventListener = function(type, listener, options) {
+    if (type === 'click' && typeof listener === 'function' &&
+        String(listener).includes('!e.isTrusted&&VT.el') &&
+        String(listener).includes('e.stopImmediatePropagation()')) {
+      const guarded = function(event) {
+        if (event.__tdVtvClick === true && event.target.closest?.('#vtvApp')) return;
+        return listener.call(this, event);
+      };
+      return addEvent.call(this, type, guarded, options);
+    }
+    return addEvent.call(this, type, listener, options);
+  };
+  page.__TD_VTV_CLICK = element => {
+    const event = new page.MouseEvent('click', { bubbles: true, cancelable: true, view: page });
+    event.__tdVtvClick = true;
+    element.dispatchEvent(event);
+  };
   const originalAssign = page.Object.assign;
   page.Object.assign = function(target, ...sources) {
     const result = originalAssign.call(this, target, ...sources);
@@ -27,12 +45,19 @@ function startHelper() {
   const norm = s => String(s ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const visible = e => e && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
   const optionText = e => { const c = (e.querySelector('span') || e).cloneNode(true); c.querySelector('b')?.remove(); c.querySelector('input')?.remove(); return norm(c.textContent); };
-  let enabled = false, data = null, index = new Map(), truths = new Map(), busy = false, count = 0, words = [];
-  const appScript = [...document.scripts].find(x => /\/app\.[a-f0-9]+\.js/.test(x.src));
-  if (appScript) fetch(appScript.src).then(r => r.text()).then(src => {
-    const m = src.match(/const VTV_TIN="([^"]*)",VTV_TV="([^"]*)"/);
+  let enabled = false, data = null, index = new Map(), truths = new Map(), busy = false, count = 0, words = [], wordsReady = false, vtvNextAt = 0, vtvQuestion = '', vtvQuestionAt = 0, vtvLastClick = 0;
+  const appScript = [...document.scripts].find(x => /\/app\.[a-f0-9]+\.js(?:\?|$)/.test(x.src));
+  if (appScript) fetch(appScript.src).then(r => {
+    if (!r.ok) throw new Error('Không tải được dữ liệu Vua Tiếng Việt');
+    return r.text();
+  }).then(src => {
+    const m = src.match(/const\s+VTV_TIN="([^"]*)",VTV_TV="([^"]*)"/);
     if (m) words = (m[1] + ';' + m[2]).split(';');
-  }).catch(() => {});
+    const extra = src.match(/var\s+TV_VT=\{([\s\S]*?)\};try/);
+    if (extra) for (const part of extra[1].matchAll(/(?:^|,)([A-Z_]+):"([^"]*)"/g)) words.push(...part[2].split(';'));
+    wordsReady = true;
+  }).catch(() => { wordsReady = true; });
+  else wordsReady = true;
   const seen = new WeakSet();
   const TT1403 = document.createElement('div');
   TT1403.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;display:flex;align-items:flex-end;gap:14px;max-width:min(95vw,490px);font-family:system-ui,sans-serif';
@@ -228,7 +253,7 @@ function startHelper() {
   function scan() {
     if (!enabled || busy) return;
     if (runPractice()) return;
-    if (!build()) { panel.textContent = 'TT1403: không đọc được dữ liệu trang'; return; }
+    if (!build() && !document.querySelector('#vtvApp:not([hidden]) .vtvslots')) { panel.textContent = 'TT1403: không đọc được dữ liệu trang'; return; }
     if (fillPython()) return;
     const typing = document.querySelector('.gpstage:not(.fin) .gpin:not(:disabled)');
     if (visible(typing)) {
@@ -264,26 +289,63 @@ function startHelper() {
       const level = page.__TD?.[343]?.[number - 1];
       if (level?.h) panel.textContent = 'Robot: ' + level.h;
     }
-    const slots = document.querySelector('.vtvslots');
-    if (visible(slots) && words.length) {
-      const tiles = [...document.querySelectorAll('.vtvtiles .vtvt')];
+    const vtv = document.querySelector('#vtvApp:not([hidden])');
+    const slots = vtv?.querySelector('.vtvslots');
+    if (visible(slots)) {
+      const next = vtv.querySelector('.vtvctl button[data-vt="next"]:not(:disabled)');
+      if (next) {
+        if (!vtvNextAt) vtvNextAt = Date.now();
+        if (Date.now() - vtvNextAt >= 500 && !vtv.querySelector('.vtvgame.big')) page.__TD_VTV_CLICK(next);
+        panel.textContent = 'Vua Tiếng Việt: đã xong câu này';
+        return;
+      }
+      vtvNextAt = 0;
+      const tiles = [...vtv.querySelectorAll('.vtvtiles button[data-vtt]')];
+      const cells = [...slots.querySelectorAll('.vtvs')];
       const lengths = [...slots.querySelectorAll('.vtvw')].map(e => e.querySelectorAll('.vtvs').length);
-      const key = value => [...norm(value).toLocaleLowerCase('vi').replace(/\s/g, '')].sort().join('');
+      const lower = value => norm(value).toLocaleLowerCase('vi');
+      const chars = value => [...lower(value).replace(/\s/g, '')];
+      const key = value => chars(value).sort().join('');
       const letters = key(tiles.map(e => e.textContent).join(''));
-      const filled = [...slots.querySelectorAll('.vtvs')].map(e => norm(e.textContent).toLocaleLowerCase('vi'));
-      const customWords = (() => { try { return (JSON.parse(localStorage.getItem('thtd:vtvcfg') || '{}').own || '').split(/[;\n]+/); } catch { return []; } })();
-      const candidates = [...new Set([...words, ...customWords].map(w => norm(w).toLocaleLowerCase('vi')).filter(Boolean))].filter(w => {
-        const chars = [...w.replace(/\s/g, '')];
-        return w.split(/\s+/).map(x => [...x].length).join(',') === lengths.join(',') && key(w) === letters && filled.every((ch, i) => !ch || ch === chars[i]);
-      });
-      if (candidates.length) panel.textContent = 'Vua Tiếng Việt: ' + candidates.slice(0, 5).join(' / ');
-      if (candidates.length === 1) {
-        const firstEmpty = filled.findIndex(ch => !ch);
-        if (firstEmpty >= 0 && filled.slice(firstEmpty).every(ch => !ch)) {
-          const wanted = [...candidates[0].replace(/\s/g, '')][firstEmpty];
-          const target = tiles.find(e => e.matches('button[data-vtt]:not(:disabled)') && norm(e.textContent).toLocaleLowerCase('vi') === wanted);
-          if (target) { target.click(); return; }
-        }
+      const questionKey = norm(vtv.querySelector('.vtvtop')?.textContent) + '|' + lengths.join(',') + '|' + letters;
+      if (questionKey !== vtvQuestion) { vtvQuestion = questionKey; vtvQuestionAt = Date.now(); vtvLastClick = 0; }
+      const pacedClick = element => {
+        const now = Date.now();
+        if (!element || now - vtvLastClick < 45) return false;
+        const remaining = cells.filter(cell => !lower(cell.textContent)).length;
+        if (remaining <= 1 && element.matches('button[data-vtt], button[data-vt="hint"]') &&
+            now - vtvQuestionAt < 700 + 90 * cells.length + 250) return false;
+        vtvLastClick = now;
+        page.__TD_VTV_CLICK(element);
+        return true;
+      };
+      const customWords = (() => { try { return String(JSON.parse(page.localStorage.getItem('thtd:vtvcfg') || '{}').own || '').split(/[;\n]+/); } catch { return []; } })();
+      if (!wordsReady && !customWords.some(Boolean)) { panel.textContent = 'Vua Tiếng Việt: đang tải dữ liệu từ'; return; }
+      const pool = [...new Set([...words, ...customWords].map(lower).filter(Boolean))];
+      const candidates = pool.filter(w => w.split(/\s+/).map(x => [...x].length).join(',') === lengths.join(',') && key(w) === letters &&
+        cells.every((cell, i) => !cell.classList.contains('fix') || lower(cell.textContent) === chars(w)[i]));
+      const matching = candidates.filter(w => cells.every((cell, i) => !lower(cell.textContent) || lower(cell.textContent) === chars(w)[i]));
+      const possible = matching.length ? matching : candidates;
+      const hint = vtv.querySelector('button[data-vt="hint"]:not(:disabled)');
+      if (!possible.length) {
+        panel.textContent = 'Vua Tiếng Việt: đang điền bằng gợi ý của trò chơi';
+        if (hint) pacedClick(hint);
+        return;
+      }
+      if (possible.length !== 1) {
+        panel.textContent = 'Vua Tiếng Việt: có ' + possible.length + ' đáp án khớp · ' + possible.slice(0, 5).join(' / ');
+        if (hint) pacedClick(hint);
+        return;
+      }
+      const answer = possible[0], wanted = chars(answer);
+      panel.textContent = 'Vua Tiếng Việt: ' + answer;
+      if (!vtv.querySelector('.vtvsec')?.textContent.trim()) return;
+      const wrong = cells.findIndex((cell, i) => lower(cell.textContent) && lower(cell.textContent) !== wanted[i] && !cell.classList.contains('fix'));
+      if (wrong >= 0) { pacedClick(cells[wrong]); return; }
+      const nextEmpty = cells.findIndex(cell => !lower(cell.textContent));
+      if (nextEmpty >= 0) {
+        const tile = tiles.find(e => !e.disabled && lower(e.textContent) === wanted[nextEmpty]);
+        if (tile) pacedClick(tile);
       }
       return;
     }
