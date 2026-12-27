@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trợ lý Tin học Thầy Diễn
 // @namespace    local.thaydien.helper
-// @version      3.7
+// @version      3.9
 // @description  Hỗ trợ trả lời các dạng câu hỏi có đáp án trong dữ liệu trang
 // @match        https://tinhocthaydien.id.vn/*
 // @grant        unsafeWindow
@@ -45,7 +45,7 @@ function startHelper() {
   const norm = s => String(s ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const visible = e => e && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
   const optionText = e => { const c = (e.querySelector('span') || e).cloneNode(true); c.querySelector('b')?.remove(); c.querySelector('input')?.remove(); return norm(c.textContent); };
-  let enabled = false, data = null, index = new Map(), truths = new Map(), busy = false, count = 0, words = [], wordsReady = false, vtvNextAt = 0, vtvQuestion = '', vtvQuestionAt = 0, vtvLastClick = 0;
+  let enabled = false, data = null, index = new Map(), truths = new Map(), busy = false, count = 0, words = [], wordsReady = false, vtvNextAt = 0, vtvQuestion = '', vtvQuestionAt = 0, vtvFinalTimer = 0;
   const appScript = [...document.scripts].find(x => /\/app\.[a-f0-9]+\.js(?:\?|$)/.test(x.src));
   if (appScript) fetch(appScript.src).then(r => {
     if (!r.ok) throw new Error('Không tải được dữ liệu Vua Tiếng Việt');
@@ -308,14 +308,21 @@ function startHelper() {
       const key = value => chars(value).sort().join('');
       const letters = key(tiles.map(e => e.textContent).join(''));
       const questionKey = norm(vtv.querySelector('.vtvtop')?.textContent) + '|' + lengths.join(',') + '|' + letters;
-      if (questionKey !== vtvQuestion) { vtvQuestion = questionKey; vtvQuestionAt = Date.now(); vtvLastClick = 0; }
+      if (questionKey !== vtvQuestion) {
+        vtvQuestion = questionKey;
+        vtvQuestionAt = Date.now();
+        clearTimeout(vtvFinalTimer);
+        vtvFinalTimer = 0;
+      }
       const pacedClick = element => {
         const now = Date.now();
-        if (!element || now - vtvLastClick < 45) return false;
+        if (!element) return false;
         const remaining = cells.filter(cell => !lower(cell.textContent)).length;
-        if (remaining <= 1 && element.matches('button[data-vtt], button[data-vt="hint"]') &&
-            now - vtvQuestionAt < 700 + 90 * cells.length + 250) return false;
-        vtvLastClick = now;
+        const deadline = vtvQuestionAt + 700 + 90 * cells.length;
+        if (remaining <= 1 && element.matches('button[data-vtt], button[data-vt="hint"]') && now < deadline) {
+          if (!vtvFinalTimer) vtvFinalTimer = setTimeout(() => { vtvFinalTimer = 0; scan(); }, deadline - now + 1);
+          return false;
+        }
         page.__TD_VTV_CLICK(element);
         return true;
       };
